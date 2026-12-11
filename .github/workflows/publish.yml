@@ -48,7 +48,7 @@ jobs:
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" > "$RUNNER_TEMP/run.json"
           gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch > "$RUNNER_TEMP/default-branch"
-          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$(cat "$RUNNER_TEMP/default-branch")" '.conclusion == "success" and .name == "Candidate" and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch" and .head_repository.full_name == $repo and .head_branch == $branch' "$RUNNER_TEMP/run.json" >/dev/null
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$(cat "$RUNNER_TEMP/default-branch")" --argjson attempt "$RUN_ATTEMPT" '.status == "completed" and .run_attempt == $attempt and .conclusion == "success" and .name == "Candidate" and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch" and .head_repository.full_name == $repo and .head_branch == $branch' "$RUNNER_TEMP/run.json" >/dev/null
           tar -xzf "$RUNNER_TEMP/candidate-artifact/candidate.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/candidate"
           sha256sum --check SHA256SUMS
