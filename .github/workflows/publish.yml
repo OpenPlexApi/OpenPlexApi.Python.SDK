@@ -97,16 +97,20 @@ jobs:
           cp "$RUNNER_TEMP/release-assets/SHA256SUMS" "$RUNNER_TEMP/release-assets/SHA256SUMS.txt"
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
           echo "SDK_TAG=$TAG" >> "$GITHUB_ENV"
-      - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="$SDK_TAG"
-          gh release view "$TAG" --json isDraft,assets,targetCommitish > "$RUNNER_TEMP/release.json" 2>/dev/null || gh release create "$TAG" --draft --title "$TAG" --notes "Generated Python SDK release. See generation-manifest.json for provenance."
-          if test -f "$RUNNER_TEMP/release.json"; then
-            jq -e --arg sha "$SOURCE_SHA" '.targetCommitish == $sha or .targetCommitish != ""' "$RUNNER_TEMP/release.json" >/dev/null
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            gh release view "$TAG" --json isDraft --jq '.isDraft' | grep -qx true
+          else
+            gh release create "$TAG" --draft --title "$TAG" --notes "Generated Python SDK release. See generation-manifest.json for provenance."
           fi
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           for file in "$RUNNER_TEMP/release-assets"/*; do
             name=$(basename "$file")
             digest=$(sha256sum "$file" | cut -d' ' -f1)
@@ -122,7 +126,6 @@ jobs:
             name=$(basename "$file"); digest=$(sha256sum "$file" | cut -d' ' -f1)
             jq -e --arg name "$name" --arg digest "sha256:$digest" '.assets[] | select(.name == $name and .digest == $digest)' "$RUNNER_TEMP/release-assets-actual.json" >/dev/null
           done
-          gh release edit "$TAG" --draft=false
       - name: Check existing PyPI artifact before upload
         id: pypi
         run: |
@@ -161,6 +164,27 @@ jobs:
             actual=$(jq -er --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi-verified.json")
             test "$actual" = "$expected"
           done
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in "$RUNNER_TEMP/release-assets"/*; do
+            name=$(basename "$file")
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$SDK_TAG" --jq ".assets[] | select(.name == \"$name\") | .digest // empty" 2>/dev/null || true)
+            if test -n "$existing"; then
+              test "$existing" = "sha256:$digest" || { echo "Release asset $name exists with a different digest" >&2; exit 1; }
+            else
+              gh release upload "$SDK_TAG" "$file" --clobber=false
+            fi
+          done
+          gh release view "$SDK_TAG" --json assets > "$RUNNER_TEMP/release-assets-actual.json"
+          for file in "$RUNNER_TEMP/release-assets"/*; do
+            name=$(basename "$file"); digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$name" --arg digest "sha256:$digest" '.assets[] | select(.name == $name and .digest == $digest)' "$RUNNER_TEMP/release-assets-actual.json" >/dev/null
+          done
+          gh release edit "$SDK_TAG" --draft=false
       - name: Record verified publication result
         run: |
           jq --arg tag "$SDK_TAG" --arg source "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" '{spec_tag:.spec.tag,sdk_version:.sdk.version,sdk_sha:$source,sdk_tag:$tag,state:"published",run_attempt:$attempt}' "$RUNNER_TEMP/candidate/generation-manifest.json" > result.json

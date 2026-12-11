@@ -14,6 +14,10 @@ on:
         description: Independent SDK SemVer override
         required: false
         type: string
+      api_review_evidence:
+        description: Explicit assistant or human compatibility review evidence JSON for this exact candidate
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -38,7 +42,7 @@ jobs:
         env:
           SPEC_TAG: ${{ inputs.spec_tag }}
           SDK_SHA_INPUT: ${{ inputs.sdk_sha }}
-          SDK_VERSION_INPUT: ${{ inputs.sdk_version }}
+          API_REVIEW_EVIDENCE_INPUT: ${{ inputs.api_review_evidence }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -66,7 +70,7 @@ jobs:
         env:
           BUNDLE: ${{ env.BUNDLE }}
           SDK_VERSION: ${{ env.SDK_VERSION }}
-        run: java -jar "$RUNNER_TEMP/openapi-generator-cli.jar" generate -i "$BUNDLE" -g python -o src -c openapi-generator-config.yaml --additional-properties=packageVersion="$SDK_VERSION"
+        run: java -jar "$RUNNER_TEMP/openapi-generator-cli.jar" generate -i "$BUNDLE" -g python -o src -c openapi-generator-config.yaml --additional-properties=packageVersion="$SDK_VERSION",infoName='OpenPlex API Maintainers',infoEmail=OpenPlexApi@pm.me,packageUrl=https://github.com/OpenPlexApi/OpenPlexApi.Python.SDK
       - name: Build and verify behavioral contract
         run: |
           set -euo pipefail
@@ -119,6 +123,10 @@ jobs:
             STATE=no-change
           else
             jq -n --arg version "$SDK_VERSION" --arg api "$API_SHA256" --arg result "$API_RESULT" --arg spec "$SPEC_SHA256" --arg config "$CONFIG_SHA" --arg source "$API_SOURCE_SHA" --arg baseline "$API_BASELINE_VERSION" '{reviewed:false,candidateVersion:$version,apiAssessment:$result,apiEvidenceSha256:$api,specSha256:$spec,configurationSha256:$config,sourceTreeSha256:$source,baselineVersion:$baseline}' > candidate/python-api-impact.json
+            if [[ -n "$API_REVIEW_EVIDENCE_INPUT" ]]; then
+              jq -e --arg version "$SDK_VERSION" --arg baseline "$API_BASELINE_VERSION" --arg api "$API_SHA256" --arg spec "$SPEC_SHA256" --arg config "$CONFIG_SHA" --arg source "$API_SOURCE_SHA" '.reviewed == true and .candidateVersion == $version and .baselineVersion == $baseline and .apiEvidenceSha256 == $api and .specSha256 == $spec and .configurationSha256 == $config and .sourceTreeSha256 == $source' <<< "$API_REVIEW_EVIDENCE_INPUT" >/dev/null
+              printf '%s\n' "$API_REVIEW_EVIDENCE_INPUT" > version-impact.review.json
+            fi
             if [[ -f version-impact.review.json ]]; then
               jq -e --arg digest "$API_SHA256" '.apiEvidenceSha256 == $digest' version-impact.review.json
               if [[ "$API_BASELINE" == initial ]]; then API_RESULT=initial-reviewed; fi
