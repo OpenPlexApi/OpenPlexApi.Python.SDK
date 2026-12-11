@@ -6,3 +6,4 @@ dist/
 candidate/
 candidate.tar.gz
 verified-wheel/
+.verification/
