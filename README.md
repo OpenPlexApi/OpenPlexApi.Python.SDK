@@ -19,3 +19,5 @@ Python >=3.11. Tracked generator templates correct scalar-alias conversion and r
 ## Verified locally
 
 Clean generation from the checksum-verified spec `v0.3.0` builds and installs as a wheel. Eight focused tests pass: scalar and nested-model decoding, strict integer validation, enum wire values, version floors, deterministic API evidence and the initial review-to-version-gate roundtrip. Workflow provenance checks reject wrong attempts, failed runs and wrong branches. Live GitHub/registry rehearsal remains pending; publication is not activated.
+
+The post-push audit added mixed-case `guid`/`Guid` and `rating`/`Rating` roundtrip coverage, corrected patch-floor handling, and froze publication archives in the candidate. Version-only stamping can still cause a false-positive change decision; that no-change limitation remains unresolved.

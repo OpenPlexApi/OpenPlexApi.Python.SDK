@@ -8,6 +8,9 @@ schemaMappings:
 templateDir: templates/python
 modelNameMappings:
   MediaContainer: PlexMediaContainer
+nameMappings:
+  Guid: external_guids
+  Rating: external_ratings
 files:
   strict_int.mustache:
     folder: openplexapi/models

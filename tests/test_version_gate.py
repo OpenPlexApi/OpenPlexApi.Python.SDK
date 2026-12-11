@@ -36,6 +36,10 @@ def test_first_release_requires_explicit_reviewed_initial_assessment(tmp_path):
 
 def test_sdk_only_fix_needs_patch_without_spec_bump(tmp_path):
     assert run_gate(tmp_path, baseline="0.1.0", version="0.1.1", required="patch").returncode == 0
+
+def test_spec_patch_floor_cannot_be_ignored(tmp_path):
+    assert run_gate(tmp_path, baseline="0.1.0", version="0.1.1", required="none", spec_bump="patch").returncode == 0
+    assert run_gate(tmp_path, baseline="0.1.0", version="0.1.0", required="none", spec_bump="patch").returncode != 0
     assert run_gate(tmp_path, baseline="0.1.0", version="0.1.0", required="patch").returncode != 0
 
 

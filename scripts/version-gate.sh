@@ -29,7 +29,7 @@ fi
 [[ "$baseline" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] || { echo 'Invalid baseline SemVer' >&2; exit 1; }
 [[ "$api_result" == compatible || "$api_result" == breaking ]] || { echo 'API comparison must be compatible or breaking for an existing baseline' >&2; exit 1; }
 for bump in "$spec_bump" "$commit_bump"; do
-  case "$bump" in major) required=major ;; minor) [[ "$required" == major ]] || required=minor ;; patch|none) ;; *) echo "Invalid bump: $bump" >&2; exit 1 ;; esac
+  case "$bump" in major) required=major ;; minor) [[ "$required" == major ]] || required=minor ;; patch) [[ "$required" == none ]] && required=patch ;; none) ;; *) echo "Invalid bump: $bump" >&2; exit 1 ;; esac
 done
 [[ "$api_result" != breaking ]] || required=major
 oldmajor=${baseline%%.*}; rest=${baseline#*.}; oldminor=${rest%%.*}; oldpatch=${rest#*.}; oldpatch=${oldpatch%%-*}

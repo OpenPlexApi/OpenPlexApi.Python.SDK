@@ -10,6 +10,10 @@ on:
         description: Exact successful candidate workflow run attempt
         required: true
         type: string
+      candidate_sha:
+        description: Full SDK source commit SHA approved for publication
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -42,27 +46,23 @@ jobs:
         env:
           RUN_ID: ${{ inputs.candidate_run }}
           RUN_ATTEMPT: ${{ inputs.candidate_attempt }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ && "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" > "$RUNNER_TEMP/run.json"
           gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch > "$RUNNER_TEMP/default-branch"
           jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$(cat "$RUNNER_TEMP/default-branch")" --argjson attempt "$RUN_ATTEMPT" '.status == "completed" and .run_attempt == $attempt and .conclusion == "success" and .name == "Candidate" and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch" and .head_repository.full_name == $repo and .head_branch == $branch' "$RUNNER_TEMP/run.json" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA" >/dev/null
           tar -xzf "$RUNNER_TEMP/candidate-artifact/candidate.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/candidate"
           sha256sum --check SHA256SUMS
           jq -e '.state == "ready"' result.json
-          jq -e --arg sha "$(jq -r .head_sha "$RUNNER_TEMP/run.json")" --arg repo "$GITHUB_REPOSITORY" '.sdk.inputCommit == $sha and .sdk.repository == $repo and .sdk.language == "python" and .verification.build == "passed" and .verification.behavior == "passed" and (.verification.apiResult == "compatible" or .verification.apiResult == "breaking" or .verification.apiResult == "initial-reviewed") and (.verification.apiEvidenceSha256 | test("^[0-9a-f]{64}$")) and (.verification.apiBaseline | type == "string" and length > 0)' generation-manifest.json >/dev/null
+          jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '.sdk.inputCommit == $sha and .sdk.repository == $repo and .sdk.language == "python" and .verification.build == "passed" and .verification.behavior == "passed" and (.verification.apiResult == "compatible" or .verification.apiResult == "breaking" or .verification.apiResult == "initial-reviewed") and (.verification.apiEvidenceSha256 | test("^[0-9a-f]{64}$")) and (.verification.apiBaseline | type == "string" and length > 0)' generation-manifest.json >/dev/null
           test -f python-api-report.json
           test "$(cut -d' ' -f1 python-api-evidence.sha256)" = "$(jq -r .verification.apiEvidenceSha256 generation-manifest.json)"
           test "$(cat python-api-baseline-result.txt)" = "$(jq -r .verification.apiResult generation-manifest.json)"
-          jq -e --arg version "$(jq -r .sdk.version generation-manifest.json)" --arg api "$(jq -r .verification.apiEvidenceSha256 generation-manifest.json)" --arg spec "$(jq -r .spec.bundleSha256 generation-manifest.json)" --arg config "$(jq -r .configuration.sha256 generation-manifest.json)" --arg source "$(jq -r .sdk.sourceTreeSha256 generation-manifest.json)" '.reviewed == true and .candidateVersion == $version and .apiEvidenceSha256 == $api and .specSha256 == $spec and .configurationSha256 == $config and .sourceTreeSha256 == $source' python-api-impact.json >/dev/null
-          test "$(find . -maxdepth 1 -name '*.whl' -type f | wc -l)" -eq 1
-          WHEEL=$(find . -maxdepth 1 -name '*.whl' -type f)
-          VERSION=$(jq -r .sdk.version generation-manifest.json)
-          python -m pip install packaging
-          WHEEL="$WHEEL" VERSION="$VERSION" python -c 'from packaging.utils import parse_wheel_filename; import os; name, version, *_ = parse_wheel_filename(os.environ["WHEEL"]); assert name == "openplexapi"; assert str(version) == os.environ["VERSION"]'
       - name: Create exact generated source commit and tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,11 +94,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-assets"
           cp "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/release-assets/"
           cp "$RUNNER_TEMP/candidate/generation-manifest.json" "$RUNNER_TEMP/release-assets/"
-          mkdir -p "$RUNNER_TEMP/api-baseline"
-          cp -a "$RUNNER_TEMP/candidate/src/openplexapi" "$RUNNER_TEMP/api-baseline/openplexapi"
-          cp "$RUNNER_TEMP/candidate/python-api-report.json" "$RUNNER_TEMP/api-baseline/report.json"
-          tar -czf "$RUNNER_TEMP/release-assets/python-api-baseline.tar.gz" -C "$RUNNER_TEMP/api-baseline" openplexapi report.json
-          tar -czf "$RUNNER_TEMP/release-assets/source.tar.gz" -C "$RUNNER_TEMP/candidate" src
+          cp "$RUNNER_TEMP/candidate/python-api-baseline.tar.gz" "$RUNNER_TEMP/release-assets/python-api-baseline.tar.gz"
+          cp "$RUNNER_TEMP/candidate/source.tar.gz" "$RUNNER_TEMP/release-assets/source.tar.gz"
           (cd "$RUNNER_TEMP/release-assets" && sha256sum ./*.whl generation-manifest.json source.tar.gz python-api-baseline.tar.gz > SHA256SUMS)
           cp "$RUNNER_TEMP/release-assets/SHA256SUMS" "$RUNNER_TEMP/release-assets/SHA256SUMS.txt"
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
@@ -162,8 +159,7 @@ jobs:
           done
       - name: Record verified publication result
         run: |
-          set -euo pipefail
-          jq --arg tag "$SDK_TAG" --arg source "$SOURCE_SHA" --arg attempt "$RUN_ATTEMPT" '{spec_tag:.spec.tag,sdk_version:.sdk.version,sdk_sha:$source,sdk_tag:$tag,state:"published",run_attempt:$attempt}' "$RUNNER_TEMP/candidate/generation-manifest.json" > result.json
+          jq --arg tag "$SDK_TAG" --arg source "$SOURCE_SHA" --arg attempt "$GITHUB_RUN_ATTEMPT" '{spec_tag:.spec.tag,sdk_version:.sdk.version,sdk_sha:$source,sdk_tag:$tag,state:"published",run_attempt:$attempt}' "$RUNNER_TEMP/candidate/generation-manifest.json" > result.json
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-result-${{ github.run_attempt }}

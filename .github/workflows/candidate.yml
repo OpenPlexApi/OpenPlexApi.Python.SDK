@@ -143,6 +143,11 @@ jobs:
           jq --arg digest "$CONFIG_SHA" '.configuration.sha256=$digest' candidate/generation-manifest.json > candidate/manifest.tmp
           mv candidate/manifest.tmp candidate/generation-manifest.json
           printf '{"spec_tag":"%s","sdk_version":"%s","state":"%s","sdk_sha":"%s","run_attempt":"%s"}\n' "$SPEC_TAG" "$SDK_VERSION" "$STATE" "$SDK_SHA" "$GITHUB_RUN_ATTEMPT" > candidate/result.json
+          mkdir -p candidate/api-baseline
+          cp -a candidate/src/openplexapi candidate/api-baseline/openplexapi
+          cp candidate/python-api-report.json candidate/api-baseline/report.json
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf candidate/python-api-baseline.tar.gz -C candidate/api-baseline openplexapi report.json
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -czf candidate/source.tar.gz -C candidate src
           (cd candidate && find . -type f ! -name SHA256SUMS -print0 | sort -z > "$RUNNER_TEMP/candidate-files")
           (cd candidate && xargs -0 sha256sum < "$RUNNER_TEMP/candidate-files" > SHA256SUMS)
           tar -czf candidate.tar.gz candidate
