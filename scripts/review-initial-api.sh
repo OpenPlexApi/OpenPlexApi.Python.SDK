@@ -18,5 +18,5 @@ for digest in "$spec_sha" "$config_sha" "$source_sha"; do [[ "$digest" =~ ^[0-9a
 jq -e '.assessment == "initial-review-required" and .griffe == "2.4.1" and (.api.exports | length > 0)' "$report" >/dev/null
 api_sha=$(sha256sum "$report" | cut -d' ' -f1)
 output="$(dirname "$report")/python-api-impact.json"
-jq -n --arg reviewer "$reviewer" --arg version "$version" --arg required "$required" --arg api "$api_sha" --arg spec "$spec_sha" --arg config "$config_sha" --arg source "$source_sha" '{schemaVersion:1,reviewed:true,reviewer:$reviewer,candidateVersion:$version,requiredBump:$required,apiAssessment:"initial-reviewed",apiEvidenceSha256:$api,specSha256:$spec,configurationSha256:$config,sourceTreeSha256:$source}' > "$output"
+ jq -n --arg reviewer "$reviewer" --arg version "$version" --arg required "$required" --arg api "$api_sha" --arg spec "$spec_sha" --arg config "$config_sha" --arg source "$source_sha" '{schemaVersion:1,reviewed:true,reviewer:$reviewer,candidateVersion:$version,baselineVersion:"initial",requiredBump:$required,apiAssessment:"initial-reviewed",apiEvidenceSha256:$api,specSha256:$spec,configurationSha256:$config,sourceTreeSha256:$source}' > "$output"
 printf '%s\n' "$output"
