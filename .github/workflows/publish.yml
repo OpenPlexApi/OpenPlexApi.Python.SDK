@@ -23,6 +23,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
     steps:
       - name: Reject publication while SDK acceptance is blocked
         run: |
@@ -32,10 +33,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: true
-      - name: Require registry credential
-        env:
-          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
-        run: test -n "$PYPI_TOKEN" || { echo 'PYPI_TOKEN is required to publish; no package was published.' >&2; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           name: candidate-${{ inputs.candidate_run }}-${{ inputs.candidate_attempt }}
@@ -126,36 +123,43 @@ jobs:
             jq -e --arg name "$name" --arg digest "sha256:$digest" '.assets[] | select(.name == $name and .digest == $digest)' "$RUNNER_TEMP/release-assets-actual.json" >/dev/null
           done
           gh release edit "$TAG" --draft=false
-      - name: Publish wheel to PyPI with digest-safe retries
-        env:
-          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+      - name: Check existing PyPI artifact before upload
+        id: pypi
         run: |
           set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/pypi-dist"
           cd "$RUNNER_TEMP/candidate"
-          python -m pip install twine
           for wheel in ./*.whl; do
             filename=$(basename "$wheel")
             expected=$(sha256sum "$wheel" | cut -d' ' -f1)
             version=$(jq -r .sdk.version generation-manifest.json)
-            url="https://pypi.org/pypi/openplexapi/$version/json"
-            status=$(curl -sS -o "$RUNNER_TEMP/pypi.json" -w '%{http_code}' "$url")
-            if test "$status" = 200; then
+            status=$(curl --silent --show-error --max-time 30 -o "$RUNNER_TEMP/pypi.json" -w '%{http_code}' "https://pypi.org/pypi/openplexapi/$version/json")
+            if [[ "$status" == 200 ]]; then
               actual=$(jq -r --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi.json")
-              test "$actual" = "$expected" || { echo "PyPI already has $filename with a different digest" >&2; exit 1; }
+              test "$actual" = "$expected" || { echo 'Existing PyPI artifact does not match the candidate' >&2; exit 1; }
+              echo 'upload=false' >> "$GITHUB_OUTPUT"
             else
-              test "$status" = 404 || { echo "PyPI returned HTTP $status for $url" >&2; exit 1; }
-              python -m twine upload --non-interactive --username __token__ --password "$PYPI_TOKEN" "$wheel"
-              remaining=12
-              while (( remaining > 0 )); do
-                status=$(curl -sS -o "$RUNNER_TEMP/pypi.json" -w '%{http_code}' "$url")
-                if test "$status" = 200; then break; fi
-                sleep 5
-                ((remaining-=1))
-              done
-              test "$status" = 200
-              actual=$(jq -r --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi.json")
-              test "$actual" = "$expected" || { echo "PyPI digest mismatch after upload for $filename" >&2; exit 1; }
+              test "$status" = 404
+              cp "$wheel" "$GITHUB_WORKSPACE/pypi-dist/"
+              echo 'upload=true' >> "$GITHUB_OUTPUT"
             fi
+          done
+      - name: Publish frozen wheel with PyPI Trusted Publishing
+        if: steps.pypi.outputs.upload == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: pypi-dist/
+      - name: Verify published PyPI artifact digest
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          version=$(jq -r .sdk.version generation-manifest.json)
+          for wheel in ./*.whl; do
+            filename=$(basename "$wheel")
+            expected=$(sha256sum "$wheel" | cut -d' ' -f1)
+            curl --fail --silent --show-error --max-time 30 "https://pypi.org/pypi/openplexapi/$version/json" -o "$RUNNER_TEMP/pypi-verified.json"
+            actual=$(jq -er --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi-verified.json")
+            test "$actual" = "$expected"
           done
       - name: Record verified publication result
         run: |
