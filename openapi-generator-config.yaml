@@ -1,0 +1,14 @@
+packageName: openplexapi
+packageVersion: 0.1.0
+projectName: openplexapi
+hideGenerationTimestamp: true
+useOneOfDiscriminatorLookup: true
+schemaMappings:
+  meta-item-last-viewed-at: StrictInt
+templateDir: templates/python
+modelNameMappings:
+  MediaContainer: PlexMediaContainer
+files:
+  strict_int.mustache:
+    folder: openplexapi/models
+    destinationFilename: strict_int.py

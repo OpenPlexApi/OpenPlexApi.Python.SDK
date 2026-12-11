@@ -1,0 +1,159 @@
+name: Candidate
+on:
+  workflow_dispatch:
+    inputs:
+      spec_tag:
+        description: Published spec release tag vMAJOR.MINOR.PATCH
+        required: true
+        type: string
+      sdk_sha:
+        description: Exact SDK commit SHA; defaults to manual workflow commit
+        required: false
+        type: string
+      sdk_version:
+        description: Independent SDK SemVer override
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sdk_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.8'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download pinned generator
+        run: curl -fsSL https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/7.28.0/openapi-generator-cli-7.28.0.jar -o "$RUNNER_TEMP/openapi-generator-cli.jar" && echo '5790e99b92fb0d3c423aebe524222fbb7b835e7088bafcc4f241f93f73845b00  '"$RUNNER_TEMP/openapi-generator-cli.jar" | sha256sum --check -
+      - name: Validate inputs and spec release checksums
+        env:
+          SPEC_TAG: ${{ inputs.spec_tag }}
+          SDK_SHA_INPUT: ${{ inputs.sdk_sha }}
+          SDK_VERSION_INPUT: ${{ inputs.sdk_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -z "$SDK_SHA_INPUT" || "$SDK_SHA_INPUT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "${SDK_SHA_INPUT:-$GITHUB_SHA}"
+          [[ "$SPEC_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh release view "$SPEC_TAG" --repo OpenPlexApi/OpenPlexApi.Specification --json isDraft > "$RUNNER_TEMP/release.json"
+          jq -e '.isDraft == false' "$RUNNER_TEMP/release.json"
+          mkdir -p "$RUNNER_TEMP/spec"
+          gh release download "$SPEC_TAG" --repo OpenPlexApi/OpenPlexApi.Specification --pattern plex-open-api.yaml --pattern plex-open-api.yaml.sha256 --dir "$RUNNER_TEMP/spec"
+          (cd "$RUNNER_TEMP/spec" && sha256sum --check plex-open-api.yaml.sha256)
+          SPEC_SHA=$(gh api "repos/OpenPlexApi/OpenPlexApi.Specification/commits/$SPEC_TAG" --jq .sha)
+          [[ "$SPEC_SHA" =~ ^[0-9a-f]{40}$ ]]
+          SDK_VERSION="${SDK_VERSION_INPUT:-$(jq -r '."."' "$GITHUB_WORKSPACE/.release-please-manifest.json")}"
+          [[ "$SDK_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+          {
+            echo "SPEC_SHA=$SPEC_SHA"
+            echo "SPEC_SHA256=$(sha256sum "$RUNNER_TEMP/spec/plex-open-api.yaml" | cut -d' ' -f1)"
+            echo "BUNDLE=$RUNNER_TEMP/spec/plex-open-api.yaml"
+            echo "SPEC_TAG=$SPEC_TAG"
+            echo "SDK_SHA=${SDK_SHA_INPUT:-$GITHUB_SHA}"
+            echo "SDK_VERSION=$SDK_VERSION"
+          } >> "$GITHUB_ENV"
+      - name: Generate Python client
+        env:
+          BUNDLE: ${{ env.BUNDLE }}
+          SDK_VERSION: ${{ env.SDK_VERSION }}
+        run: java -jar "$RUNNER_TEMP/openapi-generator-cli.jar" generate -i "$BUNDLE" -g python -o src -c openapi-generator-config.yaml --additional-properties=packageVersion="$SDK_VERSION"
+      - name: Build and verify behavioral contract
+        run: |
+          set -euo pipefail
+          python -m pip install build pytest
+          python -m build --wheel --outdir dist src
+          python -m pip install dist/*.whl
+          python -c 'import openplexapi'
+          pytest -q test_client.py
+      - name: Compare Python API and bind explicit compatibility review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -m pip install uv griffe==2.4.1
+          API_BASELINE=$(gh release list --repo "$GITHUB_REPOSITORY" --json tagName,isDraft --jq '[.[] | select(.isDraft == false) | .tagName] | .[0] // "initial"')
+          API_BASELINE_VERSION=${API_BASELINE#v}
+          spec_bump=none
+          commit_bump=none
+          if [[ "$API_BASELINE" == initial ]]; then baseline=initial; baseline_report=-; else
+            mkdir -p "$RUNNER_TEMP/api-baseline"
+            gh release download "$API_BASELINE" --repo "$GITHUB_REPOSITORY" --pattern python-api-baseline.tar.gz --dir "$RUNNER_TEMP/api-baseline"
+            gh release download "$API_BASELINE" --repo "$GITHUB_REPOSITORY" --pattern generation-manifest.json --dir "$RUNNER_TEMP/api-baseline"
+            old_spec=$(jq -er '.spec.version | ltrimstr("v")' "$RUNNER_TEMP/api-baseline/generation-manifest.json")
+            IFS=. read -r old_major old_minor _ <<< "$old_spec"
+            IFS=. read -r new_major new_minor _ <<< "${SPEC_TAG#v}"
+            if (( new_major > old_major )); then spec_bump=major
+            elif (( new_major == old_major && new_minor > old_minor )); then spec_bump=minor
+            elif [[ "$SPEC_SHA256" != "$(jq -r .spec.bundleSha256 "$RUNNER_TEMP/api-baseline/generation-manifest.json")" ]]; then spec_bump='patch'; fi
+            git fetch --quiet origin "refs/tags/$API_BASELINE:refs/tags/$API_BASELINE"
+            git log --format=%B "$API_BASELINE..HEAD" > "$RUNNER_TEMP/commits.txt"
+            if grep -Eq '^([a-z]+)(\([^)]*\))?!:|^BREAKING CHANGE:' "$RUNNER_TEMP/commits.txt"; then commit_bump=major
+            elif grep -Eq '^feat(\([^)]*\))?:' "$RUNNER_TEMP/commits.txt"; then commit_bump=minor
+            elif grep -Eq '^fix(\([^)]*\))?:' "$RUNNER_TEMP/commits.txt"; then commit_bump='patch'; fi
+            tar -xzf "$RUNNER_TEMP/api-baseline/python-api-baseline.tar.gz" -C "$RUNNER_TEMP/api-baseline"
+            baseline="$RUNNER_TEMP/api-baseline/openplexapi"
+            baseline_report="$RUNNER_TEMP/api-baseline/report.json"
+          fi
+          mkdir -p candidate
+          if [[ "$API_BASELINE" == initial ]]; then scripts/check-python-api.sh src/openplexapi initial - candidate/python-api-report.json candidate/python-api-result.txt candidate/python-api-evidence.sha256; else
+            scripts/check-python-api.sh src/openplexapi "$baseline" "$baseline_report" candidate/python-api-report.json candidate/python-api-result.txt candidate/python-api-evidence.sha256
+          fi
+          API_RESULT=$(cat candidate/python-api-result.txt)
+          API_SHA256=$(cut -d' ' -f1 candidate/python-api-evidence.sha256)
+          API_SOURCE_SHA=$(find src/openplexapi -type f -name '*.py' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          CONFIG_SHA=$({ sha256sum openapi-generator-config.yaml .github/workflows/candidate.yml; find templates -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1)
+          STATE=review-required
+          jq -n --arg version "$SDK_VERSION" --arg api "$API_SHA256" --arg result "$API_RESULT" --arg spec "$SPEC_SHA256" --arg config "$CONFIG_SHA" --arg source "$API_SOURCE_SHA" --arg baseline "$API_BASELINE_VERSION" '{reviewed:false,candidateVersion:$version,apiAssessment:$result,apiEvidenceSha256:$api,specSha256:$spec,configurationSha256:$config,sourceTreeSha256:$source,baselineVersion:$baseline}' > candidate/python-api-impact.json
+          if [[ -f version-impact.review.json ]]; then
+            jq -e --arg digest "$API_SHA256" '.apiEvidenceSha256 == $digest' version-impact.review.json
+            if [[ "$API_BASELINE" == initial ]]; then API_RESULT=initial-reviewed; fi
+            bash scripts/version-gate.sh version-impact.review.json "$API_BASELINE_VERSION" "$SDK_VERSION" "$API_RESULT" "$SPEC_SHA256" "$CONFIG_SHA" "$API_SOURCE_SHA" "$spec_bump" "$commit_bump"
+            cp version-impact.review.json candidate/python-api-impact.json
+            STATE=ready
+          fi
+          if [[ "$API_BASELINE" != initial ]] && jq -e --arg source "$API_SOURCE_SHA" --arg config "$CONFIG_SHA" '.sdk.sourceTreeSha256 == $source and .configuration.sha256 == $config' "$RUNNER_TEMP/api-baseline/generation-manifest.json" >/dev/null; then STATE=no-change; fi
+          echo "$API_RESULT" > candidate/python-api-baseline-result.txt
+          {
+            echo "API_RESULT=$API_RESULT"
+            echo "API_SHA256=$API_SHA256"
+            echo "API_BASELINE_VERSION=$API_BASELINE_VERSION"
+            echo "API_SOURCE_SHA=$API_SOURCE_SHA"
+            echo "STATE=$STATE"
+            echo "CONFIG_SHA=$CONFIG_SHA"
+          } >> "$GITHUB_ENV"
+      - name: Pack exact tested candidate and manifest
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          cp -a src candidate/
+          cp dist/*.whl candidate/
+          cat > candidate/generation-manifest.json <<EOF
+          {"schemaVersion":1,"spec":{"repository":"OpenPlexApi/OpenPlexApi.Specification","version":"${SPEC_TAG#v}","tag":"$SPEC_TAG","commit":"$SPEC_SHA","bundleAsset":"plex-open-api.yaml","bundleSha256":"$SPEC_SHA256"},"sdk":{"repository":"$GITHUB_REPOSITORY","inputCommit":"$SDK_SHA","language":"python","version":"$SDK_VERSION","sourceTreeSha256":"$API_SOURCE_SHA"},"generator":{"name":"OpenAPI Generator","version":"7.28.0","jarSha256":"$(sha256sum "$RUNNER_TEMP/openapi-generator-cli.jar"|cut -d' ' -f1)","generator":"python"},"configuration":{"path":"openapi-generator-config.yaml","sha256":"$(sha256sum openapi-generator-config.yaml|cut -d' ' -f1)"},"build":{"python":"$(python --version)","runUrl":"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"},"verification":{"build":"passed","behavior":"passed","apiResult":"$API_RESULT","apiEvidenceSha256":"$API_SHA256","apiBaseline":"$API_BASELINE_VERSION"}}
+          EOF
+          jq --arg digest "$CONFIG_SHA" '.configuration.sha256=$digest' candidate/generation-manifest.json > candidate/manifest.tmp
+          mv candidate/manifest.tmp candidate/generation-manifest.json
+          printf '{"spec_tag":"%s","sdk_version":"%s","state":"%s","sdk_sha":"%s","run_attempt":"%s"}\n' "$SPEC_TAG" "$SDK_VERSION" "$STATE" "$SDK_SHA" "$GITHUB_RUN_ATTEMPT" > candidate/result.json
+          (cd candidate && find . -type f ! -name SHA256SUMS -print0 | sort -z > "$RUNNER_TEMP/candidate-files")
+          (cd candidate && xargs -0 sha256sum < "$RUNNER_TEMP/candidate-files" > SHA256SUMS)
+          tar -czf candidate.tar.gz candidate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: candidate.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-result-${{ github.run_attempt }}
+          path: candidate/result.json
+          if-no-files-found: error

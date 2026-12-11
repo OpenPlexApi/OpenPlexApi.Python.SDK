@@ -1,0 +1,171 @@
+name: Publish approved candidate
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Exact successful candidate workflow run ID
+        required: true
+        type: string
+      candidate_attempt:
+        description: Exact successful candidate workflow run attempt
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  publish:
+    environment: sdk-release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Reject publication while SDK acceptance is blocked
+        run: |
+          echo 'Publication is disabled: full generated-package acceptance has not passed.' >&2
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Require registry credential
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: test -n "$PYPI_TOKEN" || { echo 'PYPI_TOKEN is required to publish; no package was published.' >&2; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ inputs.candidate_run }}-${{ inputs.candidate_attempt }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+          path: ${{ runner.temp }}/candidate-artifact
+      - name: Verify candidate provenance and checksums
+        env:
+          RUN_ID: ${{ inputs.candidate_run }}
+          RUN_ATTEMPT: ${{ inputs.candidate_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" > "$RUNNER_TEMP/run.json"
+          gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch > "$RUNNER_TEMP/default-branch"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$(cat "$RUNNER_TEMP/default-branch")" '.conclusion == "success" and .name == "Candidate" and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch" and .head_repository.full_name == $repo and .head_branch == $branch' "$RUNNER_TEMP/run.json" >/dev/null
+          tar -xzf "$RUNNER_TEMP/candidate-artifact/candidate.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum --check SHA256SUMS
+          jq -e '.state == "ready"' result.json
+          jq -e --arg sha "$(jq -r .head_sha "$RUNNER_TEMP/run.json")" --arg repo "$GITHUB_REPOSITORY" '.sdk.inputCommit == $sha and .sdk.repository == $repo and .sdk.language == "python" and .verification.build == "passed" and .verification.behavior == "passed" and (.verification.apiResult == "compatible" or .verification.apiResult == "breaking" or .verification.apiResult == "initial-reviewed") and (.verification.apiEvidenceSha256 | test("^[0-9a-f]{64}$")) and (.verification.apiBaseline | type == "string" and length > 0)' generation-manifest.json >/dev/null
+          test -f python-api-report.json
+          test "$(cut -d' ' -f1 python-api-evidence.sha256)" = "$(jq -r .verification.apiEvidenceSha256 generation-manifest.json)"
+          test "$(cat python-api-baseline-result.txt)" = "$(jq -r .verification.apiResult generation-manifest.json)"
+          jq -e --arg version "$(jq -r .sdk.version generation-manifest.json)" --arg api "$(jq -r .verification.apiEvidenceSha256 generation-manifest.json)" --arg spec "$(jq -r .spec.bundleSha256 generation-manifest.json)" --arg config "$(jq -r .configuration.sha256 generation-manifest.json)" --arg source "$(jq -r .sdk.sourceTreeSha256 generation-manifest.json)" '.reviewed == true and .candidateVersion == $version and .apiEvidenceSha256 == $api and .specSha256 == $spec and .configurationSha256 == $config and .sourceTreeSha256 == $source' python-api-impact.json >/dev/null
+          test "$(find . -maxdepth 1 -name '*.whl' -type f | wc -l)" -eq 1
+          WHEEL=$(find . -maxdepth 1 -name '*.whl' -type f)
+          VERSION=$(jq -r .sdk.version generation-manifest.json)
+          python -m pip install packaging
+          WHEEL="$WHEEL" VERSION="$VERSION" python -c 'from packaging.utils import parse_wheel_filename; import os; name, version, *_ = parse_wheel_filename(os.environ["WHEEL"]); assert name == "openplexapi"; assert str(version) == os.environ["VERSION"]'
+      - name: Create exact generated source commit and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          SDK_SHA=$(jq -r .sdk.inputCommit "$RUNNER_TEMP/candidate/generation-manifest.json")
+          VERSION=$(jq -r .sdk.version "$RUNNER_TEMP/candidate/generation-manifest.json")
+          TAG="v$VERSION"
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
+          git fetch origin "$SDK_SHA"
+          git checkout --detach "$SDK_SHA"
+          rm -rf src
+          cp -a "$RUNNER_TEMP/candidate/src" src
+          git add -f -A src
+          EXPECTED_TREE=$(git write-tree)
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            SOURCE_SHA=$(git rev-parse "$TAG^{commit}")
+            test "$(git rev-parse "$TAG^{tree}")" = "$EXPECTED_TREE"
+          else
+            if ! git diff --cached --quiet; then
+              git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish generated Python SDK $VERSION"
+            fi
+            SOURCE_SHA=$(git rev-parse HEAD)
+            test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$EXPECTED_TREE"
+            git tag -a "$TAG" -m "OpenPlexApi Python SDK $VERSION" "$SOURCE_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          cp "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/release-assets/"
+          cp "$RUNNER_TEMP/candidate/generation-manifest.json" "$RUNNER_TEMP/release-assets/"
+          mkdir -p "$RUNNER_TEMP/api-baseline"
+          cp -a "$RUNNER_TEMP/candidate/src/openplexapi" "$RUNNER_TEMP/api-baseline/openplexapi"
+          cp "$RUNNER_TEMP/candidate/python-api-report.json" "$RUNNER_TEMP/api-baseline/report.json"
+          tar -czf "$RUNNER_TEMP/release-assets/python-api-baseline.tar.gz" -C "$RUNNER_TEMP/api-baseline" openplexapi report.json
+          tar -czf "$RUNNER_TEMP/release-assets/source.tar.gz" -C "$RUNNER_TEMP/candidate" src
+          (cd "$RUNNER_TEMP/release-assets" && sha256sum ./*.whl generation-manifest.json source.tar.gz python-api-baseline.tar.gz > SHA256SUMS)
+          cp "$RUNNER_TEMP/release-assets/SHA256SUMS" "$RUNNER_TEMP/release-assets/SHA256SUMS.txt"
+          echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
+          echo "SDK_TAG=$TAG" >> "$GITHUB_ENV"
+      - name: Publish GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$SDK_TAG"
+          gh release view "$TAG" --json isDraft,assets,targetCommitish > "$RUNNER_TEMP/release.json" 2>/dev/null || gh release create "$TAG" --draft --title "$TAG" --notes "Generated Python SDK release. See generation-manifest.json for provenance."
+          if test -f "$RUNNER_TEMP/release.json"; then
+            jq -e --arg sha "$SOURCE_SHA" '.targetCommitish == $sha or .targetCommitish != ""' "$RUNNER_TEMP/release.json" >/dev/null
+          fi
+          for file in "$RUNNER_TEMP/release-assets"/*; do
+            name=$(basename "$file")
+            digest=$(sha256sum "$file" | cut -d' ' -f1)
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$name\") | .digest // empty" 2>/dev/null || true)
+            if test -n "$existing"; then
+              test "$existing" = "sha256:$digest" || { echo "Release asset $name exists with a different digest" >&2; exit 1; }
+            else
+              gh release upload "$TAG" "$file" --clobber=false
+            fi
+          done
+          gh release view "$TAG" --json assets > "$RUNNER_TEMP/release-assets-actual.json"
+          for file in "$RUNNER_TEMP/release-assets"/*; do
+            name=$(basename "$file"); digest=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$name" --arg digest "sha256:$digest" '.assets[] | select(.name == $name and .digest == $digest)' "$RUNNER_TEMP/release-assets-actual.json" >/dev/null
+          done
+          gh release edit "$TAG" --draft=false
+      - name: Publish wheel to PyPI with digest-safe retries
+        env:
+          PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/candidate"
+          python -m pip install twine
+          for wheel in ./*.whl; do
+            filename=$(basename "$wheel")
+            expected=$(sha256sum "$wheel" | cut -d' ' -f1)
+            version=$(jq -r .sdk.version generation-manifest.json)
+            url="https://pypi.org/pypi/openplexapi/$version/json"
+            status=$(curl -sS -o "$RUNNER_TEMP/pypi.json" -w '%{http_code}' "$url")
+            if test "$status" = 200; then
+              actual=$(jq -r --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi.json")
+              test "$actual" = "$expected" || { echo "PyPI already has $filename with a different digest" >&2; exit 1; }
+            else
+              test "$status" = 404 || { echo "PyPI returned HTTP $status for $url" >&2; exit 1; }
+              python -m twine upload --non-interactive --username __token__ --password "$PYPI_TOKEN" "$wheel"
+              remaining=12
+              while (( remaining > 0 )); do
+                status=$(curl -sS -o "$RUNNER_TEMP/pypi.json" -w '%{http_code}' "$url")
+                if test "$status" = 200; then break; fi
+                sleep 5
+                ((remaining-=1))
+              done
+              test "$status" = 200
+              actual=$(jq -r --arg file "$filename" '.urls[] | select(.filename == $file) | .digests.sha256' "$RUNNER_TEMP/pypi.json")
+              test "$actual" = "$expected" || { echo "PyPI digest mismatch after upload for $filename" >&2; exit 1; }
+            fi
+          done
+      - name: Record verified publication result
+        run: |
+          set -euo pipefail
+          jq --arg tag "$SDK_TAG" --arg source "$SOURCE_SHA" --arg attempt "$RUN_ATTEMPT" '{spec_tag:.spec.tag,sdk_version:.sdk.version,sdk_sha:$source,sdk_tag:$tag,state:"published",run_attempt:$attempt}' "$RUNNER_TEMP/candidate/generation-manifest.json" > result.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-result-${{ github.run_attempt }}
+          path: result.json
+          if-no-files-found: error

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openplexapi"
+version = "0.1.0"
+description = "Generated OpenPlex API client"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["urllib3>=2.1.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
