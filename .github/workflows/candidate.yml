@@ -81,7 +81,7 @@ jobs:
           pytest -q test_client.py
       - name: Compare Python API and bind explicit compatibility review
         env:
-          GH_TOKEN: ${{ github.token }}
+          API_REVIEW_EVIDENCE_INPUT: ${{ inputs.api_review_evidence }}
         run: |
           set -euo pipefail
           python -m pip install uv griffe==2.4.1
