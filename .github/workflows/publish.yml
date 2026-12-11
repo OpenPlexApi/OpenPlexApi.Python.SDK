@@ -148,7 +148,7 @@ jobs:
           for file in "$RUNNER_TEMP/release-assets"/*; do
             name=$(basename "$file")
             digest=$(sha256sum "$file" | cut -d' ' -f1)
-            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$SDK_TAG" --jq ".assets[] | select(.name == \"$name\") | .digest // empty" 2>/dev/null || true)
+            existing=$(gh release view "$SDK_TAG" --json assets --jq ".assets[] | select(.name == \"$name\") | .digest // empty")
             if test -n "$existing"; then
               test "$existing" = "sha256:$digest" || { echo "Release asset $name exists with a different digest" >&2; exit 1; }
             else
