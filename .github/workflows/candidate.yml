@@ -81,6 +81,7 @@ jobs:
           pytest -q test_client.py
       - name: Compare Python API and bind explicit compatibility review
         env:
+          API_REVIEW_EVIDENCE_INPUT: ${{ inputs.api_review_evidence || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
