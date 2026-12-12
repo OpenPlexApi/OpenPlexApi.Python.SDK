@@ -2,6 +2,8 @@
 
 Generated Python client for the OpenPlex API. The released package is `openplexapi` 0.2.0, compatible with spec 0.3.2. SDK and spec versions are independent; see the [SDK list](https://github.com/OpenPlexApi/OpenPlexApi.Specification#sdks) for package versions.
 
+Browse the [OpenPlex API reference](https://openplexapi.github.io/OpenPlexApi.Specification/docs/) for endpoints, authentication requirements, and response schemas.
+
 ## Install
 
 ```sh
