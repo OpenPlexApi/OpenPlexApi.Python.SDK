@@ -75,7 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install build pytest
+          cp README.md src/README.md
+          cmp README.md src/README.md
           python -m build --wheel --outdir dist src
+          cmp README.md src/README.md
+          python -c 'from email.parser import Parser; from pathlib import Path; import sys, zipfile; wheel, readme = sys.argv[1:]; names = [name for name in zipfile.ZipFile(wheel).namelist() if name.endswith(".dist-info/METADATA")]; assert len(names) == 1; metadata = Parser().parsestr(zipfile.ZipFile(wheel).read(names[0]).decode()); assert metadata["Description-Content-Type"] == "text/markdown"; assert metadata.get_payload().rstrip() == Path(readme).read_text().rstrip()' dist/*.whl src/README.md
           python -m pip install dist/*.whl
           python -c 'import openplexapi'
           pytest -q test_client.py
@@ -118,7 +122,7 @@ jobs:
           SOURCE_DIGESTS=$(python scripts/python-source-digest.py src/openplexapi)
           API_SOURCE_SHA=$(jq -r .sourceTreeSha256 <<< "$SOURCE_DIGESTS")
           MEANINGFUL_SOURCE_SHA=$(jq -r .meaningfulSourceSha256 <<< "$SOURCE_DIGESTS")
-          CONFIG_SHA=$({ sha256sum openapi-generator-config.yaml .github/workflows/candidate.yml; find templates -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1)
+          CONFIG_SHA=$({ sha256sum openapi-generator-config.yaml pyproject.toml README.md .github/workflows/candidate.yml; find templates -type f -print0 | sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1)
           STATE=review-required
           if [[ "$API_BASELINE" != initial ]] && jq -e --arg meaningful "$MEANINGFUL_SOURCE_SHA" --arg config "$CONFIG_SHA" '.sdk.meaningfulSourceSha256 == $meaningful and .configuration.sha256 == $config' "$RUNNER_TEMP/api-baseline/generation-manifest.json" >/dev/null; then
             STATE=no-change
@@ -151,6 +155,8 @@ jobs:
           set -euo pipefail
           mkdir -p candidate
           cp -a src candidate/
+          cp README.md candidate/README.md
+          cmp README.md candidate/README.md
           cp dist/*.whl candidate/
           cat > candidate/generation-manifest.json <<EOF
           {"schemaVersion":1,"spec":{"repository":"OpenPlexApi/OpenPlexApi.Specification","version":"${SPEC_TAG#v}","tag":"$SPEC_TAG","commit":"$SPEC_SHA","bundleAsset":"plex-open-api.yaml","bundleSha256":"$SPEC_SHA256"},"sdk":{"repository":"$GITHUB_REPOSITORY","inputCommit":"$SDK_SHA","language":"python","version":"$SDK_VERSION","sourceTreeSha256":"$API_SOURCE_SHA","meaningfulSourceSha256":"$MEANINGFUL_SOURCE_SHA"},"generator":{"name":"OpenAPI Generator","version":"7.28.0","jarSha256":"$(sha256sum "$RUNNER_TEMP/openapi-generator-cli.jar"|cut -d' ' -f1)","generator":"python"},"configuration":{"path":"openapi-generator-config.yaml","sha256":"$(sha256sum openapi-generator-config.yaml|cut -d' ' -f1)"},"build":{"python":"$(python --version)","runUrl":"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"},"verification":{"build":"passed","behavior":"passed","apiResult":"$API_RESULT","apiEvidenceSha256":"$API_SHA256","apiBaseline":"$API_BASELINE_VERSION"}}

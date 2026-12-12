@@ -51,9 +51,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/candidate-artifact/candidate.tar.gz" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/candidate"
           sha256sum --check SHA256SUMS
-          jq -e '.state == "ready"' result.json
+          jq -e '.state == "ready"' result.json >/dev/null
           jq -e --arg sha "$CANDIDATE_SHA" --arg repo "$GITHUB_REPOSITORY" '.sdk.inputCommit == $sha and .sdk.repository == $repo and .sdk.language == "python" and .verification.build == "passed" and .verification.behavior == "passed" and (.verification.apiResult == "compatible" or .verification.apiResult == "breaking" or .verification.apiResult == "initial-reviewed") and (.verification.apiEvidenceSha256 | test("^[0-9a-f]{64}$")) and (.verification.apiBaseline | type == "string" and length > 0)' generation-manifest.json >/dev/null
-          test -f python-api-report.json
+          cmp README.md src/README.md
+          test -f README.md
           test "$(cut -d' ' -f1 python-api-evidence.sha256)" = "$(jq -r .verification.apiEvidenceSha256 generation-manifest.json)"
           test "$(cat python-api-baseline-result.txt)" = "$(jq -r .verification.apiResult generation-manifest.json)"
       - name: Create exact generated source commit and tag
@@ -70,6 +71,7 @@ jobs:
           git checkout --detach "$SDK_SHA"
           rm -rf src
           cp -a "$RUNNER_TEMP/candidate/src" src
+          cmp "$RUNNER_TEMP/candidate/README.md" README.md
           git add -f -A src
           EXPECTED_TREE=$(git write-tree)
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
@@ -87,9 +89,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-assets"
           cp "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/release-assets/"
           cp "$RUNNER_TEMP/candidate/generation-manifest.json" "$RUNNER_TEMP/release-assets/"
+          cp "$RUNNER_TEMP/candidate/README.md" "$RUNNER_TEMP/release-assets/README.md"
           cp "$RUNNER_TEMP/candidate/python-api-baseline.tar.gz" "$RUNNER_TEMP/release-assets/python-api-baseline.tar.gz"
-          cp "$RUNNER_TEMP/candidate/source.tar.gz" "$RUNNER_TEMP/release-assets/source.tar.gz"
-          (cd "$RUNNER_TEMP/release-assets" && sha256sum ./*.whl generation-manifest.json source.tar.gz python-api-baseline.tar.gz > SHA256SUMS)
+          (cd "$RUNNER_TEMP/release-assets" && sha256sum ./*.whl generation-manifest.json README.md source.tar.gz python-api-baseline.tar.gz > SHA256SUMS)
           cp "$RUNNER_TEMP/release-assets/SHA256SUMS" "$RUNNER_TEMP/release-assets/SHA256SUMS.txt"
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
           echo "SDK_TAG=$TAG" >> "$GITHUB_ENV"
